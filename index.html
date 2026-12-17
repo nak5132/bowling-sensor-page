@@ -219,15 +219,10 @@
   <div class="shot-row" id="shots"><div class="empty">A throw shows up here after the revs.</div></div>
   <details class="card">
     <summary>Setup</summary>
-    <p class="note" id="facing-meta">Lay the board flat, then press Board is level.</p>
+    <p class="note" id="facing-meta">Hold the ball at the start and press Start point. That stays until a new session.</p>
     <div class="setup">
-      <button id="facing-level" class="ghost" type="button">Board is level</button>
-      <button id="facing-forward" class="ghost" type="button">Pins edge points down</button>
-      <button id="facing-clear" class="ghost" type="button">Clear facing</button>
+      <button id="start-point" class="ghost" type="button">Start point</button>
       <button id="zero" class="ghost" type="button">Zero gyro</button>
-      <button id="swing-start" class="ghost" type="button">Start under the shoulder</button>
-      <button id="swing-back" class="ghost" type="button">This is back</button>
-      <button id="swing-new" class="ghost" type="button">New swing</button>
       <label class="meta">Lane (feet)<input id="lane" type="number" min="30" max="80" step="1" value="60" /></label>
       <label class="meta">Arm (inches)<input id="arm" type="number" min="12" max="40" step="1" value="24" /></label>
     </div>
@@ -782,9 +777,9 @@ let up = null;
 let forward = null;
 let laneFt = 60;
 let armIn = 24;
-let facingMessage = "Lay the board flat, then press Board is level.";
+let facingMessage = "Hold the ball at the start and press Start point.";
 let speedMessage = "Speed stays blank until a ball goes from release to the pins.";
-let swingMessage = "Hold the start under your shoulder, then press Start under the shoulder.";
+let swingMessage = "Hold the ball at the start and press Start point.";
 let q = [1, 0, 0, 0];
 let attitudeOk = false;
 let lastAttT = null;
@@ -922,54 +917,95 @@ function flareInches(a, b) {
 function saveSetup() {
   try {
     localStorage.setItem("bowling-sensor-setup", JSON.stringify({
-      up, forward, laneFt, armIn, armYaw, armLocked,
+      up, forward, laneFt, armIn, startSet: !!(up && forward),
     }));
   } catch (err) { /* The page still works for this visit. */ }
+}
+function applyStartPose() {
+  const aligned = alignQuat(up[0], up[1], up[2]);
+  if (!aligned) return;
+  q = aligned;
+  addrQ = aligned.slice();
+  attitudeOk = true;
+  armSetup = true;
+  armLocked = true;
+  armYaw = 0;
+  armDone = false;
+  armAngle = 0;
+  armArc = [{ x: 0, y: 0, z: -armIn, phase: "push" }];
 }
 function loadSetup() {
   try {
     const saved = JSON.parse(localStorage.getItem("bowling-sensor-setup") || "null");
     if (!saved) return;
-    if (Array.isArray(saved.up) && saved.up.length === 3) up = saved.up;
-    if (Array.isArray(saved.forward) && saved.forward.length === 3) forward = saved.forward;
     if (saved.laneFt >= 30 && saved.laneFt <= 80) laneFt = saved.laneFt;
     if (saved.armIn >= 12 && saved.armIn <= 40) armIn = saved.armIn;
-    if (typeof saved.armYaw === "number") armYaw = saved.armYaw;
-    armLocked = !!saved.armLocked && armYaw != null;
-  } catch (err) { /* Start with no saved facing. */ }
+    if (saved.startSet && Array.isArray(saved.up) && Array.isArray(saved.forward)) {
+      up = saved.up;
+      forward = saved.forward;
+      applyStartPose();
+    }
+  } catch (err) { /* Start with no saved pose. */ }
   laneEl.value = laneFt;
   armEl.value = armIn;
   refreshFacingMessage();
 }
 function refreshFacingMessage() {
-  if (up && forward) facingMessage = "Facing is set. Hold the start under your shoulder, then press Start under the shoulder.";
-  else if (up) facingMessage = "Level is set. Stand it on the pins edge and press the other button.";
-  else facingMessage = "Lay the board flat, then press Board is level.";
+  facingMessage = up && forward
+    ? "Start point is saved for this session."
+    : "Hold the ball at the start and press Start point.";
   speedMessage = releaseMph == null
     ? "Speed stays blank until a ball goes " + laneFt + " ft, from release to the pins."
     : "Estimate. " + laneFt + " ft from release to the pins.";
   facingMeta.textContent = facingMessage;
+  if (!(up && forward)) swingMessage = facingMessage;
 }
-function beginFacing(mode) {
-  if (mode === "forward" && !up) {
-    facingMessage = "Press Board is level first, while it is lying flat.";
-    facingMeta.textContent = facingMessage;
-    return;
-  }
-  capture = mode;
+function beginStartPoint() {
+  capture = "start";
   cap = [];
   capT0 = null;
-  facingMessage = "Hold it still.";
+  facingMessage = "Hold the ball still.";
   facingMeta.textContent = facingMessage;
 }
-function clearFacing() {
+function clearStartPoint() {
   up = null;
   forward = null;
+  addrQ = null;
   attitudeOk = false;
+  armSetup = false;
+  armLocked = false;
+  armYaw = null;
+  armDone = false;
+  armPeak = 0;
+  armAngle = 0;
+  armArc = [];
+  swingHeight = null;
+  q = [1, 0, 0, 0];
   capture = null;
-  facingMessage = "Facing cleared. Lay it flat and press Board is level.";
-  facingMeta.textContent = facingMessage;
+  refreshFacingMessage();
   saveSetup();
+}
+function poseFrame(upV) {
+  const axes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  let hingeBody = axes[0];
+  let best = 2;
+  for (const axis of axes) {
+    const align = Math.abs(dot(axis, upV));
+    if (align < best) {
+      best = align;
+      hingeBody = axis;
+    }
+  }
+  const along = dot(hingeBody, upV);
+  const hinge = vnorm([
+    hingeBody[0] - along * upV[0],
+    hingeBody[1] - along * upV[1],
+    hingeBody[2] - along * upV[2],
+  ]);
+  if (!hinge) return null;
+  const pins = vnorm(cross(hinge, upV));
+  if (!pins) return null;
+  return { forward: pins };
 }
 function captureSample(now, rpm, ax, ay, az) {
   if (!capture) return;
@@ -993,23 +1029,17 @@ function captureSample(now, rpm, ax, ay, az) {
   cap = [];
   capT0 = null;
   if (!direction) return;
-  if (capture === "up") {
-    up = direction;
-    capture = null;
-    attitudeOk = false;
-    refreshFacingMessage();
-    saveSetup();
-    return;
-  }
-  const next = [-direction[0], -direction[1], -direction[2]];
-  if (up && Math.abs(dot(next, up)) > 0.45) {
-    facingMessage = "Tip it more, so that edge points straight at the floor.";
+  const pose = poseFrame(direction);
+  capture = null;
+  if (!pose) {
+    facingMessage = "Hold the ball still, then press Start point again.";
     facingMeta.textContent = facingMessage;
     return;
   }
-  forward = next;
-  capture = null;
-  attitudeOk = false;
+  up = direction;
+  forward = pose.forward;
+  applyStartPose();
+  swingMessage = "Start point saved. It stays until a new session.";
   refreshFacingMessage();
   saveSetup();
 }
@@ -1063,62 +1093,10 @@ function rememberArmPoint() {
   armArc.push(spot);
   if (armArc.length > 180) armArc.shift();
 }
-function startSwing() {
-  const aligned = lastSample
-    ? ((up && forward) ? alignQuat(lastSample.ax, lastSample.ay, lastSample.az) : gravityQuat(lastSample.ax, lastSample.ay, lastSample.az))
-    : null;
-  if (aligned) {
-    q = aligned;
-    addrQ = aligned.slice();
-    attitudeOk = true;
-  } else if (attitudeOk) {
-    addrQ = q.slice();
-  }
-  if (!addrQ) {
-    swingMessage = "Hold it still at your side for a second, then press Start under the shoulder.";
-    return;
-  }
-  armSetup = true;
-  armDone = false;
-  armPeak = 0;
-  armQuietT = null;
-  armAngle = 0;
-  armArc = [{ x: 0, y: 0, z: -armIn, phase: "push" }];
-  swingHeight = 0;
-  swingMessage = armLocked
-    ? "Start is under your shoulder. Orientation is saved."
-    : "Start is under your shoulder. Swing it backward and press This is back.";
-}
-function saveBack() {
-  const point = swingDir();
-  if (!point || Math.hypot(point[0], point[1]) < 0.2) {
-    swingMessage = "Swing it backward, hold it there, and press This is back again.";
-    return;
-  }
-  armYaw = Math.PI - Math.atan2(point[1], point[0]);
-  armLocked = true;
-  saveSetup();
-  swingMessage = "Orientation is saved. Backward goes toward the back.";
-}
-function newSwing() {
-  if (!armSetup || !addrQ) {
-    swingMessage = "Press Start under the shoulder first.";
-    return;
-  }
-  q = addrQ.slice();
-  attitudeOk = true;
-  armDone = false;
-  armPeak = 0;
-  armQuietT = null;
-  armAngle = 0;
-  armArc = [{ x: 0, y: 0, z: -armIn, phase: "push" }];
-  swingHeight = 0;
-  swingMessage = "New swing. It starts under your shoulder.";
-}
 function updateSwing(now, rpm, gx, gy, gz) {
   if (!armSetup) return;
   if (!attitudeOk) {
-    swingMessage = "Hold it still at your side for a second. That spot is the bottom.";
+    swingMessage = "Press Start point again while the ball is still.";
     return;
   }
   if (armDone) return;
@@ -1145,9 +1123,13 @@ function updateSwing(now, rpm, gx, gy, gz) {
   if (rpm < 12) {
     if (armQuietT == null) armQuietT = now;
     else if (armPeak >= 6 && now - armQuietT >= 1) {
-      armDone = true;
       swingHeight = Math.round(armPeak * 10) / 10;
-      swingMessage = "Swing saved, " + swingHeight + " in high. Press New swing for another.";
+      swingMessage = "Swing height is " + swingHeight + " in. The start point stays for this session.";
+      q = addrQ.slice();
+      armAngle = 0;
+      armPeak = 0;
+      armArc = [{ x: 0, y: 0, z: -armIn, phase: "push" }];
+      armQuietT = null;
       return;
     }
   } else armQuietT = null;
@@ -1382,12 +1364,7 @@ powerBtn.addEventListener("click", () => {
 document.getElementById("zero").addEventListener("click", () => {
   sendCommand("z").catch(() => {});
 });
-document.getElementById("facing-level").addEventListener("click", () => beginFacing("up"));
-document.getElementById("facing-forward").addEventListener("click", () => beginFacing("forward"));
-document.getElementById("facing-clear").addEventListener("click", clearFacing);
-document.getElementById("swing-start").addEventListener("click", startSwing);
-document.getElementById("swing-back").addEventListener("click", saveBack);
-document.getElementById("swing-new").addEventListener("click", newSwing);
+document.getElementById("start-point").addEventListener("click", beginStartPoint);
 laneEl.addEventListener("change", () => {
   const feet = Number(laneEl.value);
   if (feet < 30 || feet > 80) return;
@@ -1405,7 +1382,7 @@ armEl.addEventListener("change", () => {
 });
 
 document.getElementById("new-session").addEventListener("click", () => {
-  if (!window.confirm("Start a new session? This forgets the shots on this phone.")) return;
+  if (!window.confirm("Start a new session? This forgets the shots and the start point on this phone.")) return;
   shots = [];
   shotN = 0;
   selectedN = null;
@@ -1420,6 +1397,7 @@ document.getElementById("new-session").addEventListener("click", () => {
   spinBelow = null;
   peak = 0;
   peakEl.textContent = "—";
+  clearStartPoint();
   rememberShots();
   renderShots();
   showLiveNumbers();
