@@ -424,7 +424,9 @@ function noteSpin(now, rpm, gx, gy, gz, ax, ay, az) {
 
 function renderShots() {
   if (selectedN != null && !shots.some((sh) => sh.n === selectedN)) selectedN = null;
-  const signature = shots.map((sh) => sh.n + ":" + (sh.n === selectedN ? "1" : "0")).join(",");
+  const signature = shots.length
+    ? shots.map((sh) => sh.n + ":" + (sh.n === selectedN ? "1" : "0")).join(",")
+    : "empty";
   if (signature === shotSignature) return;
   shotSignature = signature;
   const scroll = shotsEl.scrollLeft;
