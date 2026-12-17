@@ -233,13 +233,20 @@ const THROW_MIN = 0.8;
 const PIN_AFTER = 0.6;
 const PIN_DELTA = 120;
 const PIN_LOOK = 0.15;
-const PICKUP_RPM = 45;
-const PICKUP_DEG = 60;
-const HOLD_S = 1.0;
-let picked = false;
-let grav = null;
-let gravT = null;
-let heldSince = null;
+const SWING_RPM = 150;
+const SWING_LEG = 40;
+const SWING_BACK = 25;
+const SWING_FLIP = 12;
+const SWING_ARM_S = 5;
+const RELEASE_FROM = 140;
+let needSwing = false;
+let swingPrev = null;
+let swingAxis = null;
+let swingLeg = 0;
+let swingSign = 0;
+let swingFlip = 0;
+let swingLegs = 0;
+let swingArmedAt = null;
 const canBluetooth = !!(navigator.bluetooth && navigator.bluetooth.requestDevice);
 
 if (!canBluetooth) {
@@ -364,35 +371,76 @@ function pinHit(now, rpm) {
   return Math.abs(rpm - earlier) >= PIN_DELTA;
 }
 
-function watchForPickup(now, rpm, ax, ay, az) {
+function resetSwingWatch() {
+  swingPrev = null;
+  swingAxis = null;
+  swingLeg = 0;
+  swingSign = 0;
+  swingFlip = 0;
+  swingLegs = 0;
+  swingArmedAt = null;
+}
+
+function releaseRise(now, rpm) {
+  if (rpm < THROW_ON) return false;
+  if (!needSwing) return true;
+  const earlier = rpmHist.filter(([ts]) => now - ts >= 0.25).map(([, rs]) => rs);
+  return earlier.length > 0 && Math.min(...earlier) <= RELEASE_FROM;
+}
+
+function watchForSwing(now, rpm, ax, ay, az) {
+  if (shotOpen && swingArmedAt != null && now - swingArmedAt > SWING_ARM_S && rpm < THROW_ON) {
+    shotOpen = false;
+    swingArmedAt = null;
+  }
   const mag = Math.hypot(ax, ay, az);
-  if (rpm > PICKUP_RPM || mag < 0.75 || mag > 1.35) {
-    picked = false;
-    heldSince = null;
+  if (rpm > SWING_RPM || mag < 0.55 || mag > 2.2) {
+    swingPrev = null;
+    if (rpm > SWING_RPM) {
+      swingAxis = null;
+      swingLeg = 0;
+      swingSign = 0;
+      swingFlip = 0;
+      swingLegs = 0;
+    }
     return;
   }
   const direction = [ax / mag, ay / mag, az / mag];
-  if (!grav || gravT == null) {
-    grav = direction;
-    gravT = now;
+  const prev = swingPrev;
+  swingPrev = direction;
+  if (!prev) return;
+  const cross = [
+    prev[1] * direction[2] - prev[2] * direction[1],
+    prev[2] * direction[0] - prev[0] * direction[2],
+    prev[0] * direction[1] - prev[1] * direction[0],
+  ];
+  const step = Math.hypot(cross[0], cross[1], cross[2]);
+  if (step < 0.02) return;
+  if (!swingAxis) {
+    swingAxis = [cross[0] / step, cross[1] / step, cross[2] / step];
+    swingLeg = 0;
+    swingSign = 1;
     return;
   }
-  const dot = Math.max(-1, Math.min(1, grav[0] * direction[0] + grav[1] * direction[1] + grav[2] * direction[2]));
-  const angle = Math.acos(dot) * 180 / Math.PI;
-  if (angle >= PICKUP_DEG) {
-    picked = true;
-    grav = direction;
-    gravT = now;
-    heldSince = now;
-    return;
+  const along = cross[0] * swingAxis[0] + cross[1] * swingAxis[1] + cross[2] * swingAxis[2];
+  const deg = Math.asin(Math.min(1, step)) * 180 / Math.PI;
+  const sign = along >= 0 ? 1 : -1;
+  if (sign !== swingSign) {
+    swingFlip += deg;
+    if (swingFlip < SWING_FLIP) return;
+    if (swingLeg >= SWING_LEG) swingLegs += 1;
+    swingSign = sign;
+    swingLeg = swingFlip;
+    swingFlip = 0;
+  } else {
+    swingFlip = 0;
+    swingLeg += deg;
   }
-  if (now - gravT >= 1.0) {
-    grav = direction;
-    gravT = now;
-  }
-  if (picked && heldSince != null && now - heldSince >= HOLD_S) {
+  if (swingLegs >= 1 && swingLeg >= SWING_BACK) {
     shotOpen = true;
-    picked = false;
+    swingArmedAt = now;
+    swingLegs = 0;
+    swingLeg = 0;
   }
 }
 
@@ -432,11 +480,9 @@ function finishThrow(now, pin) {
   });
   if (shots.length > 12) shots.pop();
   shotOpen = false;
+  needSwing = true;
   quietSince = null;
-  picked = false;
-  grav = null;
-  gravT = null;
-  heldSince = null;
+  resetSwingWatch();
   selectedN = shotN;
   rememberShots();
   shotSignature = "";
@@ -445,11 +491,8 @@ function finishThrow(now, pin) {
 function noteSpin(now, rpm, gx, gy, gz, ax, ay, az) {
   rememberRpm(now, rpm);
   if (!spinning) {
-    if (!shotOpen) {
-      watchForPickup(now, rpm, ax, ay, az);
-      return;
-    }
-    if (rpm < THROW_ON) return;
+    if (needSwing) watchForSwing(now, rpm, ax, ay, az);
+    if (!shotOpen || !releaseRise(now, rpm)) return;
     beginThrow(now, rpm, gx, gy, gz, ax, ay, az);
     return;
   }
@@ -503,7 +546,7 @@ function showLiveNumbers() {
   rpmEl.textContent = haveSample ? displayRpm.toFixed(1) : "—";
   rateEl.textContent = haveSample ? stamps.length + " Hz measured" : "Waiting for samples";
   if (!shotOpen && !spinning) {
-    rateEl.textContent += ". The ball coming back is ignored. Pick it up and hold it still, then bowl.";
+    rateEl.textContent += ". The ball coming back is ignored. Swing again and the next throw starts on its own.";
   }
   backLive.hidden = true;
   if (!lastSample) {
@@ -531,7 +574,7 @@ function showShot(sh) {
   rpmLabel.textContent = "Peak rev rate";
   rpmEl.textContent = Number(sh.peak_rpm).toFixed(1);
   rateEl.textContent = Number(sh.duration_s).toFixed(2)
-    + " s of spin. This ended at the pins. The ball coming back does not count.";
+    + " s of spin. This ended at the pins. Swing again for the next one. You do not press Live.";
   backLive.hidden = false;
   const fixed = (value, digits) => value == null || Number.isNaN(Number(value)) ? "—" : Number(value).toFixed(digits);
   gyroEl.innerHTML = axisBlock("Gyro at the fastest moment", [
@@ -665,12 +708,10 @@ document.getElementById("new-session").addEventListener("click", () => {
   shotSignature = "";
   spinning = false;
   shotOpen = true;
+  needSwing = false;
   quietSince = null;
   rpmHist = [];
-  picked = false;
-  grav = null;
-  gravT = null;
-  heldSince = null;
+  resetSwingWatch();
   spinBelow = null;
   peak = 0;
   peakEl.textContent = "—";
@@ -680,6 +721,10 @@ document.getElementById("new-session").addEventListener("click", () => {
 });
 
 recallShots();
+if (shots.length) {
+  shotOpen = false;
+  needSwing = true;
+}
 renderShots();
 window.addEventListener("resize", () => {
   const shot = selectedShot();
