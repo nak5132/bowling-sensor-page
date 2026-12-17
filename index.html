@@ -225,11 +225,16 @@ let spinTrace = [];
 let lastSample = null;
 let shotOpen = true;
 let quietSince = null;
-let shotClosedT = null;
+let rpmHist = [];
 const THROW_ON = 200;
 const THROW_OFF = 70;
 const THROW_HOLD = 0.45;
 const THROW_MIN = 0.8;
+const PIN_AFTER = 0.6;
+const PIN_DELTA = 120;
+const PIN_LOOK = 0.15;
+const QUIET_RPM = 80;
+const QUIET_S = 1.2;
 const canBluetooth = !!(navigator.bluetooth && navigator.bluetooth.requestDevice);
 
 if (!canBluetooth) {
@@ -338,20 +343,92 @@ function recallShots() {
   }
 }
 
+function rememberRpm(now, rpm) {
+  rpmHist.push([now, rpm]);
+  while (rpmHist.length && now - rpmHist[0][0] > 0.5) rpmHist.shift();
+}
+
+function pinHit(now, rpm) {
+  if (now - spinT0 < PIN_AFTER || spinPeak < THROW_ON) return false;
+  let earlier = null;
+  for (const [ts, rs] of rpmHist) {
+    if (now - ts >= PIN_LOOK) earlier = rs;
+    else break;
+  }
+  if (earlier == null || earlier < THROW_OFF) return false;
+  return Math.abs(rpm - earlier) >= PIN_DELTA;
+}
+
+function armAfterReturn(now, rpm) {
+  if (rpm >= QUIET_RPM) {
+    quietSince = null;
+    return;
+  }
+  if (quietSince == null) {
+    quietSince = now;
+    return;
+  }
+  if (now - quietSince >= QUIET_S) {
+    shotOpen = true;
+    quietSince = null;
+  }
+}
+
+function beginThrow(now, rpm, gx, gy, gz, ax, ay, az) {
+  spinning = true;
+  spinPeak = rpm;
+  spinT0 = now;
+  spinBelow = null;
+  spinGyro = { gx, gy, gz };
+  spinAccel = { ax, ay, az };
+  spinTrace = [{ t: now, rpm: displayRpm }];
+  rpmHist = [];
+  if (selectedN != null && shots[0] && selectedN === shots[0].n) {
+    selectedN = null;
+    shotSignature = "";
+  }
+}
+
+function finishThrow(now, pin) {
+  const duration = now - spinT0;
+  spinning = false;
+  spinBelow = null;
+  const longEnough = duration >= THROW_MIN || (pin && duration >= 0.5);
+  if (!longEnough || spinPeak < THROW_ON) return;
+  shotN += 1;
+  shots.unshift({
+    n: shotN,
+    peak_rpm: spinPeak,
+    duration_s: Math.round(duration * 100) / 100,
+    trace: spinTrace.slice(),
+    gx: spinGyro.gx,
+    gy: spinGyro.gy,
+    gz: spinGyro.gz,
+    ax: spinAccel.ax,
+    ay: spinAccel.ay,
+    az: spinAccel.az,
+  });
+  if (shots.length > 12) shots.pop();
+  shotOpen = false;
+  quietSince = null;
+  selectedN = shotN;
+  rememberShots();
+  shotSignature = "";
+}
+
 function noteSpin(now, rpm, gx, gy, gz, ax, ay, az) {
+  rememberRpm(now, rpm);
   if (!spinning) {
-    if (rpm < THROW_ON) return;
-    spinning = true;
-    spinPeak = rpm;
-    spinT0 = now;
-    spinBelow = null;
-    spinGyro = { gx, gy, gz };
-    spinAccel = { ax, ay, az };
-    spinTrace = [{ t: now, rpm: displayRpm }];
-    if (selectedN != null && shots[0] && selectedN === shots[0].n) {
-      selectedN = null;
-      shotSignature = "";
+    if (!shotOpen) {
+      armAfterReturn(now, rpm);
+      return;
     }
+    if (rpm < THROW_ON) return;
+    beginThrow(now, rpm, gx, gy, gz, ax, ay, az);
+    return;
+  }
+  if (pinHit(now, rpm)) {
+    finishThrow(now, true);
     return;
   }
   spinTrace.push({ t: now, rpm: displayRpm });
@@ -370,29 +447,7 @@ function noteSpin(now, rpm, gx, gy, gz, ax, ay, az) {
     return;
   }
   if (now - spinBelow < THROW_HOLD) return;
-  spinning = false;
-  const duration = now - spinT0;
-  if (duration < THROW_MIN || spinPeak < THROW_ON) return;
-  shotN += 1;
-  shots.unshift({
-    n: shotN,
-    peak_rpm: spinPeak,
-    duration_s: Math.round(duration * 100) / 100,
-    trace: spinTrace.slice(),
-    gx: spinGyro.gx,
-    gy: spinGyro.gy,
-    gz: spinGyro.gz,
-    ax: spinAccel.ax,
-    ay: spinAccel.ay,
-    az: spinAccel.az,
-  });
-  if (shots.length > 12) shots.pop();
-  shotOpen = false;
-  quietSince = null;
-  shotClosedT = null;
-  selectedN = shotN;
-  rememberShots();
-  shotSignature = "";
+  finishThrow(now, false);
 }
 
 function renderShots() {
@@ -422,7 +477,7 @@ function showLiveNumbers() {
   rpmEl.textContent = haveSample ? displayRpm.toFixed(1) : "—";
   rateEl.textContent = haveSample ? stamps.length + " Hz measured" : "Waiting for samples";
   if (!shotOpen && !spinning) {
-    rateEl.textContent += ". The next throw starts on its own.";
+    rateEl.textContent += ". The ball coming back is ignored. The next throw starts when you bowl again.";
   }
   backLive.hidden = true;
   if (!lastSample) {
@@ -450,7 +505,7 @@ function showShot(sh) {
   rpmLabel.textContent = "Peak rev rate";
   rpmEl.textContent = Number(sh.peak_rpm).toFixed(1);
   rateEl.textContent = Number(sh.duration_s).toFixed(2)
-    + " s of spin. The next throw starts on its own.";
+    + " s of spin. This ended at the pins. The ball coming back does not count.";
   backLive.hidden = false;
   const fixed = (value, digits) => value == null || Number.isNaN(Number(value)) ? "—" : Number(value).toFixed(digits);
   gyroEl.innerHTML = axisBlock("Gyro at the fastest moment", [
@@ -585,7 +640,7 @@ document.getElementById("new-session").addEventListener("click", () => {
   spinning = false;
   shotOpen = true;
   quietSince = null;
-  shotClosedT = null;
+  rpmHist = [];
   spinBelow = null;
   peak = 0;
   peakEl.textContent = "—";
