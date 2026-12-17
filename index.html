@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Bowling sensor</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #090a0d;
+    --card: #14161c;
+    --card-2: #1c1f27;
+    --line: #2c303a;
+    --text: #f4f5f7;
+    --muted: #9aa0ad;
+    --teal: #3ddec0;
+    --gold: #e4c27a;
+    --red: #f07178;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Avenir Next", "Segoe UI", sans-serif;
+    background:
+      radial-gradient(700px 320px at 10% -10%, rgba(61, 222, 192, 0.1), transparent 55%),
+      var(--bg);
+    color: var(--text);
+  }
+  main { max-width: 720px; margin: 0 auto; padding: 22px 18px 40px; }
+  header { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+  .eyebrow {
+    color: var(--gold);
+    font-size: 12px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    font-weight: 600;
+  }
+  h1 { font-size: 28px; margin: 4px 0 6px; letter-spacing: -0.04em; }
+  .sub { color: var(--muted); font-size: 14px; line-height: 1.4; }
+  button {
+    background: var(--teal);
+    color: #06221c;
+    border: 0;
+    border-radius: 999px;
+    padding: 12px 16px;
+    font: inherit;
+    font-weight: 650;
+    cursor: pointer;
+  }
+  button.ghost {
+    background: var(--card-2);
+    color: var(--text);
+    border: 1px solid var(--line);
+    font-weight: 550;
+  }
+  .bat {
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 8px 12px;
+    color: #c9e7cf;
+    font-size: 14px;
+  }
+  .bat.low { color: var(--red); }
+  .bat.mid { color: var(--gold); }
+  .banner {
+    margin-top: 14px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: #2a2418;
+    color: var(--gold);
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  .banner.bad { background: #2a181b; color: var(--red); }
+  .hero {
+    margin-top: 16px;
+    background: linear-gradient(180deg, #1a1e27 0%, #12141a 100%);
+    border: 1px solid var(--line);
+    border-radius: 28px;
+    padding: 20px 18px 10px;
+  }
+  .label { color: var(--muted); font-size: 13px; }
+  .value {
+    font-size: 84px;
+    font-weight: 650;
+    letter-spacing: -0.05em;
+    line-height: 0.9;
+    margin-top: 6px;
+    font-variant-numeric: tabular-nums;
+  }
+  .unit { font-size: 20px; color: var(--muted); margin-left: 8px; }
+  .meta { color: var(--muted); font-size: 13px; margin-top: 8px; }
+  canvas { width: 100%; height: 140px; display: block; margin-top: 8px; }
+  .peak {
+    margin-top: 12px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    padding: 14px 16px;
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+  }
+  .peak strong { font-size: 28px; letter-spacing: -0.04em; }
+  .axes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+  .axes section { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 12px; }
+  .axes div { padding: 6px 0; }
+  .axes b { display: block; font-size: 18px; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .note { color: var(--muted); font-size: 13px; line-height: 1.5; margin: 16px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <div class="eyebrow">Live</div>
+      <h1>Rev rate</h1>
+      <div class="sub" id="status">Not connected. The phone talks to the sensor. The computer stays out of it.</div>
+    </div>
+    <div id="battery" class="bat" hidden>Battery</div>
+  </header>
+  <div id="banner" class="banner">On an iPhone, Safari cannot use Bluetooth. Chrome on Android can.</div>
+  <section class="hero">
+    <div class="label">Rev rate right now</div>
+    <div class="value"><span id="rpm">—</span><span class="unit">RPM</span></div>
+    <div class="meta" id="rate">Waiting for samples</div>
+    <canvas id="chart" width="720" height="140"></canvas>
+    <button id="connect" type="button">Connect</button>
+  </section>
+  <div class="peak">
+    <span class="label">Highest this session</span>
+    <strong id="peak">—</strong>
+  </div>
+  <div class="axes">
+    <section id="gyro"></section>
+    <section id="accel"></section>
+  </div>
+  <p class="note">Close the page on the computer before you connect. The sensor only talks to one phone or computer at a time. Speed, tilt, and the swing picture still live on the computer and come over after this connection is solid.</p>
+</main>
+<script>
+const UART = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+const TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";
+
+const statusEl = document.getElementById("status");
+const bannerEl = document.getElementById("banner");
+const rpmEl = document.getElementById("rpm");
+const rateEl = document.getElementById("rate");
+const peakEl = document.getElementById("peak");
+const batteryEl = document.getElementById("battery");
+const gyroEl = document.getElementById("gyro");
+const accelEl = document.getElementById("accel");
+const connectBtn = document.getElementById("connect");
+const chart = document.getElementById("chart");
+const ctx = chart.getContext("2d");
+
+let device = null;
+let displayRpm = 0;
+let haveSample = false;
+let peak = 0;
+let history = [];
+let stamps = [];
+let textBuf = "";
+const canBluetooth = !!(navigator.bluetooth && navigator.bluetooth.requestDevice);
+
+if (!canBluetooth) {
+  connectBtn.disabled = true;
+  connectBtn.textContent = "Bluetooth unavailable";
+  bannerEl.className = "banner bad";
+  bannerEl.textContent = "This browser cannot use Bluetooth. iPhone Safari cannot connect to the sensor. Chrome on Android can.";
+} else if (!window.isSecureContext) {
+  connectBtn.disabled = true;
+  connectBtn.textContent = "Needs a secure page";
+  bannerEl.className = "banner bad";
+  bannerEl.textContent = "The phone will only connect from a secure https page. This address is not one.";
+} else {
+  bannerEl.textContent = "";
+  bannerEl.hidden = true;
+}
+
+function lipoPercent(volts) {
+  const curve = [[3.3, 0], [3.5, 8], [3.65, 20], [3.75, 40], [3.85, 55], [3.95, 70], [4.05, 85], [4.15, 95], [4.2, 100]];
+  if (volts <= curve[0][0]) return 0;
+  if (volts >= curve[curve.length - 1][0]) return 100;
+  for (let i = 0; i < curve.length - 1; i++) {
+    const [loV, loP] = curve[i];
+    const [hiV, hiP] = curve[i + 1];
+    if (volts >= loV && volts <= hiV) {
+      const mix = (volts - loV) / (hiV - loV);
+      return Math.round(loP + (hiP - loP) * mix);
+    }
+  }
+  return 0;
+}
+
+function i16(view, offset) {
+  return view.getInt16(offset, true);
+}
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = chart.clientWidth;
+  const h = chart.clientHeight;
+  chart.width = Math.round(w * dpr);
+  chart.height = Math.round(h * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  if (history.length < 2) return;
+  const t0 = history[0].t;
+  const t1 = history[history.length - 1].t || t0 + 1;
+  const span = Math.max(0.001, t1 - t0);
+  const top = Math.max(10, ...history.map(p => p.rpm));
+  const xOf = p => 8 + (w - 16) * ((p.t - t0) / span);
+  const yOf = p => (h - 16) - (h - 32) * (p.rpm / top);
+  ctx.beginPath();
+  history.forEach((p, i) => {
+    const x = xOf(p);
+    const y = yOf(p);
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.lineTo(xOf(history[history.length - 1]), h - 12);
+  ctx.lineTo(xOf(history[0]), h - 12);
+  ctx.closePath();
+  const fade = ctx.createLinearGradient(0, 0, 0, h);
+  fade.addColorStop(0, "rgba(61, 222, 192, 0.28)");
+  fade.addColorStop(1, "rgba(61, 222, 192, 0)");
+  ctx.fillStyle = fade;
+  ctx.fill();
+  ctx.beginPath();
+  history.forEach((p, i) => {
+    const x = xOf(p);
+    const y = yOf(p);
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.strokeStyle = "#3ddec0";
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+}
+
+function axisBlock(title, rows) {
+  return `<div class="label">${title}</div>` + rows.map(([name, value, unit]) =>
+    `<div><span class="label">${name}</span><b>${value} <span class="unit">${unit}</span></b></div>`
+  ).join("");
+}
+
+function onSample(view) {
+  if (view.byteLength < 20 || view.getUint8(0) !== 83) return;
+  const gx = i16(view, 6) * 0.125;
+  const gy = i16(view, 8) * 0.125;
+  const gz = i16(view, 10) * 0.125;
+  const ax = i16(view, 12) * 0.0005;
+  const ay = i16(view, 14) * 0.0005;
+  const az = i16(view, 16) * 0.0005;
+  const rpm = Math.sqrt(gx * gx + gy * gy + gz * gz) / 6;
+  displayRpm = haveSample ? displayRpm + 0.35 * (rpm - displayRpm) : rpm;
+  haveSample = true;
+  if (rpm > peak) peak = rpm;
+  const now = performance.now() / 1000;
+  stamps.push(now);
+  while (stamps.length && now - stamps[0] > 1) stamps.shift();
+  history.push({ t: now, rpm: displayRpm });
+  if (history.length > 240) history.shift();
+  rpmEl.textContent = displayRpm.toFixed(1);
+  rateEl.textContent = stamps.length + " Hz measured";
+  peakEl.textContent = peak.toFixed(1) + " RPM";
+  gyroEl.innerHTML = axisBlock("Gyro", [
+    ["X", gx.toFixed(0), "°/s"],
+    ["Y", gy.toFixed(0), "°/s"],
+    ["Z", gz.toFixed(0), "°/s"],
+  ]);
+  accelEl.innerHTML = axisBlock("Accel", [
+    ["X", ax.toFixed(2), "g"],
+    ["Y", ay.toFixed(2), "g"],
+    ["Z", az.toFixed(2), "g"],
+  ]);
+  draw();
+}
+
+function onText(line) {
+  const match = line.match(/bat=([0-9.]+)/);
+  if (!match) return;
+  const volts = Number(match[1]);
+  if (volts < 2.5 || volts > 4.6) return;
+  const pct = lipoPercent(volts);
+  batteryEl.hidden = false;
+  batteryEl.textContent = "Battery " + pct + "%";
+  batteryEl.className = "bat" + (pct < 20 ? " low" : pct < 40 ? " mid" : "");
+}
+
+function onBytes(buffer) {
+  const bytes = new Uint8Array(buffer);
+  if (bytes.length >= 20 && bytes[0] === 83) {
+    onSample(new DataView(buffer));
+    return;
+  }
+  textBuf += new TextDecoder().decode(bytes);
+  let nl;
+  while ((nl = textBuf.indexOf("\n")) >= 0) {
+    const line = textBuf.slice(0, nl).trim();
+    textBuf = textBuf.slice(nl + 1);
+    if (line) onText(line);
+  }
+}
+
+async function connect() {
+  bannerEl.hidden = true;
+  statusEl.textContent = "Choose BowlingSensor.";
+  try {
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ name: "BowlingSensor", services: [UART] }],
+      optionalServices: [UART],
+    });
+    device.addEventListener("gattserverdisconnected", () => {
+      statusEl.textContent = "Disconnected. Press Connect.";
+      connectBtn.textContent = "Connect";
+      connectBtn.className = "";
+    });
+    statusEl.textContent = "Connecting…";
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(UART);
+    const tx = await service.getCharacteristic(TX);
+    await tx.startNotifications();
+    tx.addEventListener("characteristicvaluechanged", event => {
+      onBytes(event.target.value.buffer);
+    });
+    statusEl.textContent = "Connected over Bluetooth";
+    connectBtn.textContent = "Disconnect";
+    connectBtn.className = "ghost";
+  } catch (err) {
+    statusEl.textContent = "Not connected.";
+    bannerEl.hidden = false;
+    bannerEl.className = "banner bad";
+    bannerEl.textContent = err && err.message ? err.message : "Could not connect.";
+  }
+}
+
+connectBtn.addEventListener("click", async () => {
+  if (device && device.gatt.connected) {
+    device.gatt.disconnect();
+    return;
+  }
+  await connect();
+});
+
+window.addEventListener("resize", draw);
+</script>
+</body>
+</html>
