@@ -170,7 +170,7 @@
   </div>
   <div class="section-title">This session</div>
   <div class="shot-row" id="shots"><div class="empty">A throw shows up here after the revs.</div></div>
-  <p class="note">Tap a throw to open it. Close the page on the computer before you connect. The sensor only talks to one phone or computer at a time.</p>
+  <p class="note">A shot is one throw. The ball coming back, or sitting there, does not start another one. Tap a throw to open it. Close the page on the computer before you connect.</p>
 </main>
 <script>
 const UART = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
@@ -212,10 +212,16 @@ let spinGyro = null;
 let spinAccel = null;
 let spinTrace = [];
 let lastSample = null;
-const SPIN_ON = 80;
-const SPIN_OFF = 30;
-const SPIN_HOLD = 0.25;
-const SPIN_MIN = 0.15;
+let shotOpen = true;
+let quietSince = null;
+let shotClosedT = null;
+const THROW_ON = 200;
+const THROW_OFF = 70;
+const THROW_HOLD = 0.45;
+const THROW_MIN = 0.8;
+const QUIET_RPM = 50;
+const QUIET_S = 1.5;
+const RETURN_GAP_S = 8;
 const canBluetooth = !!(navigator.bluetooth && navigator.bluetooth.requestDevice);
 
 if (!canBluetooth) {
@@ -324,9 +330,33 @@ function recallShots() {
   }
 }
 
+function watchNext(now, rpm) {
+  if (shotClosedT == null) {
+    shotClosedT = now;
+    quietSince = null;
+    return;
+  }
+  if (now - shotClosedT < RETURN_GAP_S || rpm >= QUIET_RPM) {
+    quietSince = null;
+    return;
+  }
+  if (quietSince == null) {
+    quietSince = now;
+    return;
+  }
+  if (now - quietSince >= QUIET_S) {
+    shotOpen = true;
+    quietSince = null;
+  }
+}
+
 function noteSpin(now, rpm, gx, gy, gz, ax, ay, az) {
   if (!spinning) {
-    if (rpm < SPIN_ON) return;
+    if (!shotOpen) {
+      watchNext(now, rpm);
+      return;
+    }
+    if (rpm < THROW_ON) return;
     spinning = true;
     spinPeak = rpm;
     spinT0 = now;
@@ -334,6 +364,10 @@ function noteSpin(now, rpm, gx, gy, gz, ax, ay, az) {
     spinGyro = { gx, gy, gz };
     spinAccel = { ax, ay, az };
     spinTrace = [{ t: now, rpm: displayRpm }];
+    if (selectedN != null && shots[0] && selectedN === shots[0].n) {
+      selectedN = null;
+      shotSignature = "";
+    }
     return;
   }
   spinTrace.push({ t: now, rpm: displayRpm });
@@ -343,7 +377,7 @@ function noteSpin(now, rpm, gx, gy, gz, ax, ay, az) {
     spinGyro = { gx, gy, gz };
     spinAccel = { ax, ay, az };
   }
-  if (rpm >= SPIN_OFF) {
+  if (rpm >= THROW_OFF) {
     spinBelow = null;
     return;
   }
@@ -351,10 +385,10 @@ function noteSpin(now, rpm, gx, gy, gz, ax, ay, az) {
     spinBelow = now;
     return;
   }
-  if (now - spinBelow < SPIN_HOLD) return;
+  if (now - spinBelow < THROW_HOLD) return;
   spinning = false;
   const duration = now - spinT0;
-  if (duration < SPIN_MIN) return;
+  if (duration < THROW_MIN || spinPeak < THROW_ON) return;
   shotN += 1;
   shots.unshift({
     n: shotN,
@@ -369,6 +403,10 @@ function noteSpin(now, rpm, gx, gy, gz, ax, ay, az) {
     az: spinAccel.az,
   });
   if (shots.length > 12) shots.pop();
+  shotOpen = false;
+  quietSince = null;
+  shotClosedT = null;
+  selectedN = shotN;
   rememberShots();
   shotSignature = "";
 }
@@ -397,6 +435,9 @@ function showLiveNumbers() {
   rpmLabel.textContent = "Rev rate right now";
   rpmEl.textContent = haveSample ? displayRpm.toFixed(1) : "—";
   rateEl.textContent = haveSample ? stamps.length + " Hz measured" : "Waiting for samples";
+  if (!shotOpen && !spinning) {
+    rateEl.textContent += ". This shot stays up while the ball comes back.";
+  }
   backLive.hidden = true;
   if (!lastSample) {
     gyroEl.innerHTML = "";
@@ -422,7 +463,8 @@ function showShot(sh) {
   titleEl.textContent = "Throw " + sh.n;
   rpmLabel.textContent = "Peak rev rate";
   rpmEl.textContent = Number(sh.peak_rpm).toFixed(1);
-  rateEl.textContent = Number(sh.duration_s).toFixed(2) + " s of spin. Tap the throw again, or press Live, to go back.";
+  rateEl.textContent = Number(sh.duration_s).toFixed(2)
+    + " s of spin. This shot stays up while the ball comes back. Bowling again starts the next one.";
   backLive.hidden = false;
   const fixed = (value, digits) => value == null || Number.isNaN(Number(value)) ? "—" : Number(value).toFixed(digits);
   gyroEl.innerHTML = axisBlock("Gyro at the fastest moment", [
