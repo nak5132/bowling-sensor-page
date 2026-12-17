@@ -230,9 +230,6 @@ const THROW_ON = 200;
 const THROW_OFF = 70;
 const THROW_HOLD = 0.45;
 const THROW_MIN = 0.8;
-const QUIET_RPM = 50;
-const QUIET_S = 1.5;
-const RETURN_GAP_S = 8;
 const canBluetooth = !!(navigator.bluetooth && navigator.bluetooth.requestDevice);
 
 if (!canBluetooth) {
@@ -341,32 +338,8 @@ function recallShots() {
   }
 }
 
-function watchNext(now, rpm) {
-  if (shotClosedT == null) {
-    shotClosedT = now;
-    quietSince = null;
-    return;
-  }
-  if (now - shotClosedT < RETURN_GAP_S || rpm >= QUIET_RPM) {
-    quietSince = null;
-    return;
-  }
-  if (quietSince == null) {
-    quietSince = now;
-    return;
-  }
-  if (now - quietSince >= QUIET_S) {
-    shotOpen = true;
-    quietSince = null;
-  }
-}
-
 function noteSpin(now, rpm, gx, gy, gz, ax, ay, az) {
   if (!spinning) {
-    if (!shotOpen) {
-      watchNext(now, rpm);
-      return;
-    }
     if (rpm < THROW_ON) return;
     spinning = true;
     spinPeak = rpm;
@@ -449,7 +422,7 @@ function showLiveNumbers() {
   rpmEl.textContent = haveSample ? displayRpm.toFixed(1) : "—";
   rateEl.textContent = haveSample ? stamps.length + " Hz measured" : "Waiting for samples";
   if (!shotOpen && !spinning) {
-    rateEl.textContent += ". This shot stays up while the ball comes back.";
+    rateEl.textContent += ". The next throw starts on its own.";
   }
   backLive.hidden = true;
   if (!lastSample) {
@@ -477,7 +450,7 @@ function showShot(sh) {
   rpmLabel.textContent = "Peak rev rate";
   rpmEl.textContent = Number(sh.peak_rpm).toFixed(1);
   rateEl.textContent = Number(sh.duration_s).toFixed(2)
-    + " s of spin. This shot stays up while the ball comes back. Bowling again starts the next one.";
+    + " s of spin. The next throw starts on its own.";
   backLive.hidden = false;
   const fixed = (value, digits) => value == null || Number.isNaN(Number(value)) ? "—" : Number(value).toFixed(digits);
   gyroEl.innerHTML = axisBlock("Gyro at the fastest moment", [
