@@ -107,21 +107,54 @@
   .axes div { padding: 6px 0; }
   .axes b { display: block; font-size: 18px; margin-top: 2px; font-variant-numeric: tabular-nums; }
   .note { color: var(--muted); font-size: 13px; line-height: 1.5; margin: 16px 0 0; }
+  .tools { display: flex; gap: 8px; align-items: center; }
+  .section-title {
+    margin: 22px 0 10px;
+    color: var(--muted);
+    font-size: 13px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .shot-row { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 4px; }
+  button.chip {
+    flex: 0 0 auto;
+    min-width: 108px;
+    text-align: left;
+    border-radius: 18px;
+    padding: 12px 14px;
+    background: var(--card);
+    color: var(--text);
+    border: 1px solid var(--line);
+    font-weight: 550;
+  }
+  button.chip.on { border-color: var(--teal); background: #15211e; }
+  button.chip b { display: block; font-size: 13px; color: var(--muted); font-weight: 600; }
+  button.chip strong { display: block; font-size: 26px; letter-spacing: -0.04em; margin-top: 4px; }
+  button.chip small { color: var(--muted); font-weight: 550; }
+  .empty {
+    color: var(--muted);
+    border: 1px dashed var(--line);
+    border-radius: 18px;
+    padding: 16px 18px;
+  }
 </style>
 </head>
 <body>
 <main>
   <header>
     <div>
-      <div class="eyebrow">Live</div>
-      <h1>Rev rate</h1>
+      <div class="eyebrow" id="shot-kicker">Live</div>
+      <h1 id="shot-title">Rev rate</h1>
       <div class="sub" id="status">Not connected. The phone talks to the sensor. The computer stays out of it.</div>
     </div>
-    <div id="battery" class="bat" hidden>Battery</div>
+    <div class="tools">
+      <div id="battery" class="bat" hidden>Battery</div>
+      <button id="back-live" class="ghost" type="button" hidden>Live</button>
+    </div>
   </header>
   <div id="banner" class="banner">On an iPhone, Safari cannot use Bluetooth. Chrome on Android can.</div>
   <section class="hero">
-    <div class="label">Rev rate right now</div>
+    <div class="label" id="rpm-label">Rev rate right now</div>
     <div class="value"><span id="rpm">—</span><span class="unit">RPM</span></div>
     <div class="meta" id="rate">Waiting for samples</div>
     <canvas id="chart" width="720" height="140"></canvas>
@@ -135,7 +168,9 @@
     <section id="gyro"></section>
     <section id="accel"></section>
   </div>
-  <p class="note">Close the page on the computer before you connect. The sensor only talks to one phone or computer at a time. Speed, tilt, and the swing picture still live on the computer and come over after this connection is solid.</p>
+  <div class="section-title">This session</div>
+  <div class="shot-row" id="shots"><div class="empty">A throw shows up here after the revs.</div></div>
+  <p class="note">Tap a throw to open it. Close the page on the computer before you connect. The sensor only talks to one phone or computer at a time.</p>
 </main>
 <script>
 const UART = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
@@ -152,6 +187,11 @@ const accelEl = document.getElementById("accel");
 const connectBtn = document.getElementById("connect");
 const chart = document.getElementById("chart");
 const ctx = chart.getContext("2d");
+const shotsEl = document.getElementById("shots");
+const kicker = document.getElementById("shot-kicker");
+const titleEl = document.getElementById("shot-title");
+const rpmLabel = document.getElementById("rpm-label");
+const backLive = document.getElementById("back-live");
 
 let device = null;
 let displayRpm = 0;
@@ -160,6 +200,22 @@ let peak = 0;
 let history = [];
 let stamps = [];
 let textBuf = "";
+let shots = [];
+let shotN = 0;
+let selectedN = null;
+let shotSignature = "";
+let spinning = false;
+let spinPeak = 0;
+let spinT0 = 0;
+let spinBelow = null;
+let spinGyro = null;
+let spinAccel = null;
+let spinTrace = [];
+let lastSample = null;
+const SPIN_ON = 80;
+const SPIN_OFF = 30;
+const SPIN_HOLD = 0.25;
+const SPIN_MIN = 0.15;
 const canBluetooth = !!(navigator.bluetooth && navigator.bluetooth.requestDevice);
 
 if (!canBluetooth) {
@@ -196,7 +252,8 @@ function i16(view, offset) {
   return view.getInt16(offset, true);
 }
 
-function draw() {
+function draw(points) {
+  const series = points || [];
   const dpr = window.devicePixelRatio || 1;
   const w = chart.clientWidth;
   const h = chart.clientHeight;
@@ -204,22 +261,22 @@ function draw() {
   chart.height = Math.round(h * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
-  if (history.length < 2) return;
-  const t0 = history[0].t;
-  const t1 = history[history.length - 1].t || t0 + 1;
+  if (series.length < 2) return;
+  const t0 = series[0].t;
+  const t1 = series[series.length - 1].t || t0 + 1;
   const span = Math.max(0.001, t1 - t0);
-  const top = Math.max(10, ...history.map(p => p.rpm));
+  const top = Math.max(10, ...series.map(p => p.rpm));
   const xOf = p => 8 + (w - 16) * ((p.t - t0) / span);
   const yOf = p => (h - 16) - (h - 32) * (p.rpm / top);
   ctx.beginPath();
-  history.forEach((p, i) => {
+  series.forEach((p, i) => {
     const x = xOf(p);
     const y = yOf(p);
     if (i === 0) ctx.moveTo(x, y);
     else ctx.lineTo(x, y);
   });
-  ctx.lineTo(xOf(history[history.length - 1]), h - 12);
-  ctx.lineTo(xOf(history[0]), h - 12);
+  ctx.lineTo(xOf(series[series.length - 1]), h - 12);
+  ctx.lineTo(xOf(series[0]), h - 12);
   ctx.closePath();
   const fade = ctx.createLinearGradient(0, 0, 0, h);
   fade.addColorStop(0, "rgba(61, 222, 192, 0.28)");
@@ -227,7 +284,7 @@ function draw() {
   ctx.fillStyle = fade;
   ctx.fill();
   ctx.beginPath();
-  history.forEach((p, i) => {
+  series.forEach((p, i) => {
     const x = xOf(p);
     const y = yOf(p);
     if (i === 0) ctx.moveTo(x, y);
@@ -242,6 +299,143 @@ function axisBlock(title, rows) {
   return `<div class="label">${title}</div>` + rows.map(([name, value, unit]) =>
     `<div><span class="label">${name}</span><b>${value} <span class="unit">${unit}</span></b></div>`
   ).join("");
+}
+
+function selectedShot() {
+  return shots.find((sh) => sh.n === selectedN) || null;
+}
+
+function rememberShots() {
+  try {
+    localStorage.setItem("bowling-sensor-shots", JSON.stringify(shots));
+  } catch (err) {
+    /* The phone can still show this session if storage is full. */
+  }
+}
+
+function recallShots() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("bowling-sensor-shots") || "[]");
+    if (!Array.isArray(saved)) return;
+    shots = saved.filter((sh) => sh && Number.isInteger(sh.n)).slice(0, 12);
+    shotN = shots.reduce((max, sh) => Math.max(max, sh.n), 0);
+  } catch (err) {
+    shots = [];
+  }
+}
+
+function noteSpin(now, rpm, gx, gy, gz, ax, ay, az) {
+  if (!spinning) {
+    if (rpm < SPIN_ON) return;
+    spinning = true;
+    spinPeak = rpm;
+    spinT0 = now;
+    spinBelow = null;
+    spinGyro = { gx, gy, gz };
+    spinAccel = { ax, ay, az };
+    spinTrace = [{ t: now, rpm: displayRpm }];
+    return;
+  }
+  spinTrace.push({ t: now, rpm: displayRpm });
+  if (spinTrace.length > 240) spinTrace.shift();
+  if (rpm >= spinPeak) {
+    spinPeak = rpm;
+    spinGyro = { gx, gy, gz };
+    spinAccel = { ax, ay, az };
+  }
+  if (rpm >= SPIN_OFF) {
+    spinBelow = null;
+    return;
+  }
+  if (spinBelow == null) {
+    spinBelow = now;
+    return;
+  }
+  if (now - spinBelow < SPIN_HOLD) return;
+  spinning = false;
+  const duration = now - spinT0;
+  if (duration < SPIN_MIN) return;
+  shotN += 1;
+  shots.unshift({
+    n: shotN,
+    peak_rpm: spinPeak,
+    duration_s: Math.round(duration * 100) / 100,
+    trace: spinTrace.slice(),
+    gx: spinGyro.gx,
+    gy: spinGyro.gy,
+    gz: spinGyro.gz,
+    ax: spinAccel.ax,
+    ay: spinAccel.ay,
+    az: spinAccel.az,
+  });
+  if (shots.length > 12) shots.pop();
+  rememberShots();
+  shotSignature = "";
+}
+
+function renderShots() {
+  if (selectedN != null && !shots.some((sh) => sh.n === selectedN)) selectedN = null;
+  const signature = shots.map((sh) => sh.n + ":" + (sh.n === selectedN ? "1" : "0")).join(",");
+  if (signature === shotSignature) return;
+  shotSignature = signature;
+  const scroll = shotsEl.scrollLeft;
+  if (!shots.length) {
+    shotsEl.innerHTML = '<div class="empty">A throw shows up here after the revs.</div>';
+  } else {
+    shotsEl.innerHTML = shots.map((sh) => `<button type="button" class="chip${sh.n === selectedN ? " on" : ""}" data-n="${sh.n}">
+      <b>Throw ${sh.n}</b>
+      <strong>${Math.round(sh.peak_rpm)}</strong>
+      <small>RPM</small>
+    </button>`).join("");
+  }
+  shotsEl.scrollLeft = scroll;
+}
+
+function showLiveNumbers() {
+  kicker.textContent = "Live";
+  titleEl.textContent = "Rev rate";
+  rpmLabel.textContent = "Rev rate right now";
+  rpmEl.textContent = haveSample ? displayRpm.toFixed(1) : "—";
+  rateEl.textContent = haveSample ? stamps.length + " Hz measured" : "Waiting for samples";
+  backLive.hidden = true;
+  if (!lastSample) {
+    gyroEl.innerHTML = "";
+    accelEl.innerHTML = "";
+    draw(history);
+    return;
+  }
+  gyroEl.innerHTML = axisBlock("Gyro", [
+    ["X", lastSample.gx.toFixed(0), "°/s"],
+    ["Y", lastSample.gy.toFixed(0), "°/s"],
+    ["Z", lastSample.gz.toFixed(0), "°/s"],
+  ]);
+  accelEl.innerHTML = axisBlock("Accel", [
+    ["X", lastSample.ax.toFixed(2), "g"],
+    ["Y", lastSample.ay.toFixed(2), "g"],
+    ["Z", lastSample.az.toFixed(2), "g"],
+  ]);
+  draw(history);
+}
+
+function showShot(sh) {
+  kicker.textContent = "Saved throw";
+  titleEl.textContent = "Throw " + sh.n;
+  rpmLabel.textContent = "Peak rev rate";
+  rpmEl.textContent = Number(sh.peak_rpm).toFixed(1);
+  rateEl.textContent = Number(sh.duration_s).toFixed(2) + " s of spin. Tap the throw again, or press Live, to go back.";
+  backLive.hidden = false;
+  const fixed = (value, digits) => value == null || Number.isNaN(Number(value)) ? "—" : Number(value).toFixed(digits);
+  gyroEl.innerHTML = axisBlock("Gyro at the fastest moment", [
+    ["X", fixed(sh.gx, 0), "°/s"],
+    ["Y", fixed(sh.gy, 0), "°/s"],
+    ["Z", fixed(sh.gz, 0), "°/s"],
+  ]);
+  accelEl.innerHTML = axisBlock("Accel at the fastest moment", [
+    ["X", fixed(sh.ax, 2), "g"],
+    ["Y", fixed(sh.ay, 2), "g"],
+    ["Z", fixed(sh.az, 2), "g"],
+  ]);
+  draw(sh.trace || []);
 }
 
 function onSample(view) {
@@ -261,20 +455,13 @@ function onSample(view) {
   while (stamps.length && now - stamps[0] > 1) stamps.shift();
   history.push({ t: now, rpm: displayRpm });
   if (history.length > 240) history.shift();
-  rpmEl.textContent = displayRpm.toFixed(1);
-  rateEl.textContent = stamps.length + " Hz measured";
   peakEl.textContent = peak.toFixed(1) + " RPM";
-  gyroEl.innerHTML = axisBlock("Gyro", [
-    ["X", gx.toFixed(0), "°/s"],
-    ["Y", gy.toFixed(0), "°/s"],
-    ["Z", gz.toFixed(0), "°/s"],
-  ]);
-  accelEl.innerHTML = axisBlock("Accel", [
-    ["X", ax.toFixed(2), "g"],
-    ["Y", ay.toFixed(2), "g"],
-    ["Z", az.toFixed(2), "g"],
-  ]);
-  draw();
+  lastSample = { gx, gy, gz, ax, ay, az };
+  noteSpin(now, rpm, gx, gy, gz, ax, ay, az);
+  renderShots();
+  const shot = selectedShot();
+  if (shot) showShot(shot);
+  else showLiveNumbers();
 }
 
 function onText(line) {
@@ -343,7 +530,30 @@ connectBtn.addEventListener("click", async () => {
   await connect();
 });
 
-window.addEventListener("resize", draw);
+shotsEl.addEventListener("click", (event) => {
+  const chip = event.target.closest("button.chip");
+  if (!chip) return;
+  const n = Number(chip.dataset.n);
+  selectedN = selectedN === n ? null : n;
+  shotSignature = "";
+  renderShots();
+  const shot = selectedShot();
+  if (shot) showShot(shot);
+  else showLiveNumbers();
+});
+backLive.addEventListener("click", () => {
+  selectedN = null;
+  shotSignature = "";
+  renderShots();
+  showLiveNumbers();
+});
+
+recallShots();
+renderShots();
+window.addEventListener("resize", () => {
+  const shot = selectedShot();
+  draw(shot ? shot.trace : history);
+});
 </script>
 </body>
 </html>
