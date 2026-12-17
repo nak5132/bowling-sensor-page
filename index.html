@@ -91,6 +91,7 @@
   .unit { font-size: 20px; color: var(--muted); margin-left: 8px; }
   .meta { color: var(--muted); font-size: 13px; margin-top: 8px; }
   canvas { width: 100%; height: 140px; display: block; margin-top: 8px; }
+  canvas.swing-path { height: 180px; background: rgba(0, 0, 0, 0.25); border-radius: 12px; }
   .peak {
     margin-top: 12px;
     background: var(--card);
@@ -166,6 +167,8 @@
     <div class="value"><span id="rpm">—</span><span class="unit">RPM</span></div>
     <div class="meta" id="rate">Waiting for samples</div>
     <canvas id="chart" width="720" height="140"></canvas>
+    <div class="label" id="path-label">Swing path</div>
+    <canvas id="path" class="swing-path" width="720" height="180"></canvas>
     <button id="connect" type="button">Connect</button>
   </section>
   <div class="peak">
@@ -198,6 +201,9 @@ const accelEl = document.getElementById("accel");
 const connectBtn = document.getElementById("connect");
 const chart = document.getElementById("chart");
 const ctx = chart.getContext("2d");
+const pathCanvas = document.getElementById("path");
+const pathCtx = pathCanvas.getContext("2d");
+const pathLabel = document.getElementById("path-label");
 const shotsEl = document.getElementById("shots");
 const kicker = document.getElementById("shot-kicker");
 const titleEl = document.getElementById("shot-title");
@@ -223,8 +229,9 @@ let spinGyro = null;
 let spinAccel = null;
 let spinTrace = [];
 let lastSample = null;
-let shotOpen = true;
+let shotOpen = false;
 let quietSince = null;
+let motionPath = [];
 let rpmHist = [];
 const THROW_ON = 200;
 const THROW_OFF = 70;
@@ -238,8 +245,9 @@ const SWING_LEG = 40;
 const SWING_BACK = 25;
 const SWING_FLIP = 12;
 const SWING_ARM_S = 5;
+const SWING_ROLL = 200;
 const RELEASE_FROM = 140;
-let needSwing = false;
+let needSwing = true;
 let swingPrev = null;
 let swingAxis = null;
 let swingLeg = 0;
@@ -383,9 +391,57 @@ function resetSwingWatch() {
 
 function releaseRise(now, rpm) {
   if (rpm < THROW_ON) return false;
-  if (!needSwing) return true;
   const earlier = rpmHist.filter(([ts]) => now - ts >= 0.25).map(([, rs]) => rs);
   return earlier.length > 0 && Math.min(...earlier) <= RELEASE_FROM;
+}
+
+function rememberMotion(ax, ay, az) {
+  const mag = Math.hypot(ax, ay, az);
+  if (mag < 0.3) return;
+  const point = {
+    x: Math.round((ax / mag) * 1000) / 1000,
+    y: Math.round((az / mag) * 1000) / 1000,
+    phase: spinning ? "spin" : "swing",
+  };
+  const last = motionPath[motionPath.length - 1];
+  if (last && (point.x - last.x) ** 2 + (point.y - last.y) ** 2 < 0.0015) return;
+  motionPath.push(point);
+  if (motionPath.length > 70) motionPath.shift();
+}
+
+function drawPath(points) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = pathCanvas.clientWidth;
+  const h = pathCanvas.clientHeight;
+  pathCanvas.width = Math.round(w * dpr);
+  pathCanvas.height = Math.round(h * dpr);
+  pathCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  pathCtx.clearRect(0, 0, w, h);
+  pathCtx.strokeStyle = "rgba(255,255,255,0.08)";
+  pathCtx.strokeRect(18, 16, w - 36, h - 32);
+  const series = points || [];
+  if (series.length < 2) {
+    pathLabel.textContent = "Swing path";
+    return;
+  }
+  const gold = series.some((p) => p.phase === "swing");
+  const blue = series.some((p) => p.phase === "spin");
+  pathLabel.textContent = gold && blue
+    ? "Swing path. Gold is before the revs. Blue is the spin."
+    : "Swing path. A roll makes a loop. A swing goes out and comes back.";
+  const pad = 28;
+  const at = (p) => [pad + (w - pad * 2) * ((p.x + 1) / 2), pad + (h - pad * 2) * ((1 - p.y) / 2)];
+  series.forEach((p, i) => {
+    if (i === 0) return;
+    const [x, y] = at(p);
+    const [px, py] = at(series[i - 1]);
+    pathCtx.beginPath();
+    pathCtx.moveTo(px, py);
+    pathCtx.lineTo(x, y);
+    pathCtx.strokeStyle = p.phase === "spin" ? "#4696ff" : "#d4a848";
+    pathCtx.lineWidth = 3;
+    pathCtx.stroke();
+  });
 }
 
 function watchForSwing(now, rpm, ax, ay, az) {
@@ -436,11 +492,20 @@ function watchForSwing(now, rpm, ax, ay, az) {
     swingFlip = 0;
     swingLeg += deg;
   }
+  if (swingLeg >= SWING_ROLL || swingLegs >= 3) {
+    shotOpen = false;
+    swingArmedAt = null;
+    swingAxis = null;
+    swingLeg = 0;
+    swingSign = 0;
+    swingFlip = 0;
+    swingLegs = 0;
+    swingPrev = direction;
+    return;
+  }
   if (swingLegs >= 1 && swingLeg >= SWING_BACK) {
     shotOpen = true;
     swingArmedAt = now;
-    swingLegs = 0;
-    swingLeg = 0;
   }
 }
 
@@ -471,6 +536,7 @@ function finishThrow(now, pin) {
     peak_rpm: spinPeak,
     duration_s: Math.round(duration * 100) / 100,
     trace: spinTrace.slice(),
+    path: motionPath.slice(),
     gx: spinGyro.gx,
     gy: spinGyro.gy,
     gz: spinGyro.gz,
@@ -483,6 +549,7 @@ function finishThrow(now, pin) {
   needSwing = true;
   quietSince = null;
   resetSwingWatch();
+  motionPath = [];
   selectedN = shotN;
   rememberShots();
   shotSignature = "";
@@ -490,8 +557,9 @@ function finishThrow(now, pin) {
 
 function noteSpin(now, rpm, gx, gy, gz, ax, ay, az) {
   rememberRpm(now, rpm);
+  rememberMotion(ax, ay, az);
   if (!spinning) {
-    if (needSwing) watchForSwing(now, rpm, ax, ay, az);
+    watchForSwing(now, rpm, ax, ay, az);
     if (!shotOpen || !releaseRise(now, rpm)) return;
     beginThrow(now, rpm, gx, gy, gz, ax, ay, az);
     return;
@@ -546,13 +614,14 @@ function showLiveNumbers() {
   rpmEl.textContent = haveSample ? displayRpm.toFixed(1) : "—";
   rateEl.textContent = haveSample ? stamps.length + " Hz measured" : "Waiting for samples";
   if (!shotOpen && !spinning) {
-    rateEl.textContent += ". The ball coming back is ignored. Swing again and the next throw starts on its own.";
+    rateEl.textContent += ". Rolling it back does not count. Swing it back and through.";
   }
   backLive.hidden = true;
   if (!lastSample) {
     gyroEl.innerHTML = "";
     accelEl.innerHTML = "";
     draw(history);
+    drawPath(motionPath);
     return;
   }
   gyroEl.innerHTML = axisBlock("Gyro", [
@@ -566,6 +635,7 @@ function showLiveNumbers() {
     ["Z", lastSample.az.toFixed(2), "g"],
   ]);
   draw(history);
+  drawPath(motionPath);
 }
 
 function showShot(sh) {
@@ -574,7 +644,7 @@ function showShot(sh) {
   rpmLabel.textContent = "Peak rev rate";
   rpmEl.textContent = Number(sh.peak_rpm).toFixed(1);
   rateEl.textContent = Number(sh.duration_s).toFixed(2)
-    + " s of spin. This ended at the pins. Swing again for the next one. You do not press Live.";
+    + " s of spin. Gold on the path is the swing. Blue is the spin. A loop means it was a roll.";
   backLive.hidden = false;
   const fixed = (value, digits) => value == null || Number.isNaN(Number(value)) ? "—" : Number(value).toFixed(digits);
   gyroEl.innerHTML = axisBlock("Gyro at the fastest moment", [
@@ -588,6 +658,7 @@ function showShot(sh) {
     ["Z", fixed(sh.az, 2), "g"],
   ]);
   draw(sh.trace || []);
+  drawPath(sh.path || []);
 }
 
 function onSample(view) {
@@ -707,8 +778,9 @@ document.getElementById("new-session").addEventListener("click", () => {
   selectedN = null;
   shotSignature = "";
   spinning = false;
-  shotOpen = true;
-  needSwing = false;
+  shotOpen = false;
+  needSwing = true;
+  motionPath = [];
   quietSince = null;
   rpmHist = [];
   resetSwingWatch();
@@ -729,6 +801,7 @@ renderShots();
 window.addEventListener("resize", () => {
   const shot = selectedShot();
   draw(shot ? shot.trace : history);
+  drawPath(shot ? shot.path : motionPath);
 });
 </script>
 </body>
