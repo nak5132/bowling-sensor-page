@@ -233,8 +233,13 @@ const THROW_MIN = 0.8;
 const PIN_AFTER = 0.6;
 const PIN_DELTA = 120;
 const PIN_LOOK = 0.15;
-const QUIET_RPM = 80;
-const QUIET_S = 1.2;
+const PICKUP_RPM = 45;
+const PICKUP_DEG = 60;
+const HOLD_S = 1.0;
+let picked = false;
+let grav = null;
+let gravT = null;
+let heldSince = null;
 const canBluetooth = !!(navigator.bluetooth && navigator.bluetooth.requestDevice);
 
 if (!canBluetooth) {
@@ -359,18 +364,35 @@ function pinHit(now, rpm) {
   return Math.abs(rpm - earlier) >= PIN_DELTA;
 }
 
-function armAfterReturn(now, rpm) {
-  if (rpm >= QUIET_RPM) {
-    quietSince = null;
+function watchForPickup(now, rpm, ax, ay, az) {
+  const mag = Math.hypot(ax, ay, az);
+  if (rpm > PICKUP_RPM || mag < 0.75 || mag > 1.35) {
+    picked = false;
+    heldSince = null;
     return;
   }
-  if (quietSince == null) {
-    quietSince = now;
+  const direction = [ax / mag, ay / mag, az / mag];
+  if (!grav || gravT == null) {
+    grav = direction;
+    gravT = now;
     return;
   }
-  if (now - quietSince >= QUIET_S) {
+  const dot = Math.max(-1, Math.min(1, grav[0] * direction[0] + grav[1] * direction[1] + grav[2] * direction[2]));
+  const angle = Math.acos(dot) * 180 / Math.PI;
+  if (angle >= PICKUP_DEG) {
+    picked = true;
+    grav = direction;
+    gravT = now;
+    heldSince = now;
+    return;
+  }
+  if (now - gravT >= 1.0) {
+    grav = direction;
+    gravT = now;
+  }
+  if (picked && heldSince != null && now - heldSince >= HOLD_S) {
     shotOpen = true;
-    quietSince = null;
+    picked = false;
   }
 }
 
@@ -411,6 +433,10 @@ function finishThrow(now, pin) {
   if (shots.length > 12) shots.pop();
   shotOpen = false;
   quietSince = null;
+  picked = false;
+  grav = null;
+  gravT = null;
+  heldSince = null;
   selectedN = shotN;
   rememberShots();
   shotSignature = "";
@@ -420,7 +446,7 @@ function noteSpin(now, rpm, gx, gy, gz, ax, ay, az) {
   rememberRpm(now, rpm);
   if (!spinning) {
     if (!shotOpen) {
-      armAfterReturn(now, rpm);
+      watchForPickup(now, rpm, ax, ay, az);
       return;
     }
     if (rpm < THROW_ON) return;
@@ -477,7 +503,7 @@ function showLiveNumbers() {
   rpmEl.textContent = haveSample ? displayRpm.toFixed(1) : "—";
   rateEl.textContent = haveSample ? stamps.length + " Hz measured" : "Waiting for samples";
   if (!shotOpen && !spinning) {
-    rateEl.textContent += ". The ball coming back is ignored. The next throw starts when you bowl again.";
+    rateEl.textContent += ". The ball coming back is ignored. Pick it up and hold it still, then bowl.";
   }
   backLive.hidden = true;
   if (!lastSample) {
@@ -641,6 +667,10 @@ document.getElementById("new-session").addEventListener("click", () => {
   shotOpen = true;
   quietSince = null;
   rpmHist = [];
+  picked = false;
+  grav = null;
+  gravT = null;
+  heldSince = null;
   spinBelow = null;
   peak = 0;
   peakEl.textContent = "—";
