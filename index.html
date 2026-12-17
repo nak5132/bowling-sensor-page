@@ -115,6 +115,14 @@
     letter-spacing: 0.08em;
     text-transform: uppercase;
   }
+  .session-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 22px 0 10px;
+  }
+  .session-head .section-title { margin: 0; }
   .shot-row { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 4px; }
   button.chip {
     flex: 0 0 auto;
@@ -168,7 +176,10 @@
     <section id="gyro"></section>
     <section id="accel"></section>
   </div>
-  <div class="section-title">This session</div>
+  <div class="session-head">
+    <div class="section-title">This session</div>
+    <button id="new-session" class="ghost" type="button">New session</button>
+  </div>
   <div class="shot-row" id="shots"><div class="empty">A throw shows up here after the revs.</div></div>
   <p class="note">A shot is one throw. The ball coming back, or sitting there, does not start another one. Tap a throw to open it. Close the page on the computer before you connect.</p>
 </main>
@@ -586,6 +597,24 @@ shotsEl.addEventListener("click", (event) => {
 backLive.addEventListener("click", () => {
   selectedN = null;
   shotSignature = "";
+  renderShots();
+  showLiveNumbers();
+});
+
+document.getElementById("new-session").addEventListener("click", () => {
+  if (!window.confirm("Start a new session? This forgets the shots on this phone.")) return;
+  shots = [];
+  shotN = 0;
+  selectedN = null;
+  shotSignature = "";
+  spinning = false;
+  shotOpen = true;
+  quietSince = null;
+  shotClosedT = null;
+  spinBelow = null;
+  peak = 0;
+  peakEl.textContent = "—";
+  rememberShots();
   renderShots();
   showLiveNumbers();
 });
